@@ -2,10 +2,14 @@
 // Discord: costache madalin#8472
 // Original Script Link: https://forum.tribalwars.net/index.php?threads/support-sender.286798/
 //
-// Custom Version by Vanquished -> v1.0 | 2026-07-11
+// Custom Version by Vanquished -> v1.3 | 2026-11-06
 //
 // Self-contained, no longer pulls data from external sources. All in-game.
 // + Defensive-plan import: paste a per-player defensive support plan.
+// + Troop amounts typed in thousands (k) or in plain units (dropdown).
+// + Land window no longer adds stray rams; shares below 1 unit are kept.
+// + Exact split: the shares add up to exactly the amounts typed; Fill can be pressed again.
+// + One shared village.txt cache per world: downloaded at most once an hour.
 //
 // ################# Disclaimer #################
 // By uploading a user-generated mod for use with Tribal Wars, the creator grants
@@ -27,7 +31,7 @@ var ssRightScreen = window.location.href.includes("screen=place") && window.loca
 if(!ssRightScreen)
 {
     alert("this script must be run from Rally point-> Mass support");
-    window.location.href=game_data.link_base_pure+"place&mode=call"
+    window.location.href=ssLinkBase()+"place&mode=call"
 }
 
 var units = game_data.units.filter(u => u != "snob" && u != "militia" && u != "knight")
@@ -42,19 +46,25 @@ function httpGet(theUrl)
 
 var defaultTheme= '[["theme1",["#E0E0E0","#000000","#C5979D","#2B193D","#2C365E","#484D6D","#4B8F8C","50"]],["currentTheme","theme1"],["theme2",["#E0E0E0","#000000","#F76F8E","#113537","#37505C","#445552","#294D4A","50"]],["theme3",["#E0E0E0","#000000","#ACFCD9","#190933","#665687","#7C77B9","#623B5A","50"]],["theme4",["#E0E0E0","#000000","#181F1C","#60712F","#274029","#315C2B","#214F4B","50"]],["theme5",["#E0E0E0","#000000","#9AD1D4","#007EA7","#003249","#1F5673","#1C448E","50"]],["theme6",["#E0E0E0","#000000","#EA8C55","#81171B","#540804","#710627","#9E1946","50"]],["theme7",["#E0E0E0","#000000","#754043","#37423D","#171614","#3A2618","#523A34","50"]],["theme8",["#E0E0E0","#000000","#9E0031","#8E0045","#44001A","#600047","#770058","50"]],["theme9",["#E0E0E0","#000000","#C1BDB3","#5F5B6B","#323031","#3D3B3C","#575366","50"]],["theme10",["#E0E0E0","#000000","#E6BCCD","#29274C","#012A36","#14453D","#7E52A0","50"]]]'
 var localStorageThemeName = "supportSenderTheme"
-// migrate themes stored before widthInterface joined the colour list (7 → 8 entries)
+// migrate themes stored before widthInterface joined the colour list (7 → 8 entries).
+// An unreadable store (corrupt JSON, not a list of pairs) is replaced by the default
+// themes here, first: every later read parses it again, and a throw would stop the script.
 if(localStorage.getItem(localStorageThemeName)!=undefined){
-    let mapTheme = new Map(JSON.parse(localStorage.getItem(localStorageThemeName)))
-    Array.from(mapTheme.keys()).forEach((key)=>{
-        if(key!="currentTheme"){
-            let listColors=mapTheme.get(key);
-            if(listColors.length == 7){
-                listColors.push(50);
-                mapTheme.set(key,listColors)
+    try{
+        let mapTheme = new Map(JSON.parse(localStorage.getItem(localStorageThemeName)))
+        Array.from(mapTheme.keys()).forEach((key)=>{
+            if(key!="currentTheme"){
+                let listColors=mapTheme.get(key);
+                if(Array.isArray(listColors) && listColors.length == 7){
+                    listColors.push(50);
+                    mapTheme.set(key,listColors)
+                }
             }
-        }
-    })
-    localStorage.setItem(localStorageThemeName, JSON.stringify(Array.from(mapTheme.entries())))
+        })
+        localStorage.setItem(localStorageThemeName, JSON.stringify(Array.from(mapTheme.entries())))
+    }catch(e){
+        localStorage.setItem(localStorageThemeName, defaultTheme)
+    }
 }
 
 var textColor="#ffffff"
@@ -254,20 +264,25 @@ function createMainInterface(){
         <div id="div_body">
             <table id="table_upload" class="scriptTable">
                 <tr>
-                    <td>troops</td>
+                    <td>troops<br>
+                        <select id="ss_scale" title="type troop amounts in thousands (k) or in plain units" style="width:100%;max-width:100%;font-size:12px;">
+                            <option value="k">k</option>
+                            <option value="units">units</option>
+                        </select>
+                    </td>
                     ${fmUnits.map(u=>`<td class="fm_unit"><img src="/graphic/unit/unit_${u}.webp"></td>`).join("")}
-                    <td>pop</td>
+                    <td title="defensive pop: spear/sword/archer 1, heavy 4, spies 0 (not farm space: heavy uses 6, a spy 2). An amount typed here is split over the non-spy units.">def pop</td>
                 </tr>
                 <tr id="totalTroops">
                     <td>total</td>
                     ${fmUnits.map(u=>`
                     <td>
                         <input id="${u}total" value="0" type="text" class="totalTroops scriptInput" disabled>
-                        <font color="${textColor}" class="hideMobile">k</font>
+                        <font color="${textColor}" class="hideMobile ss_k">k</font>
                     </td>`).join("")}
                     <td>
                         <input id="packets_total" value="0" type="text" class="scriptInput" disabled>
-                        <font color="${textColor}" class="hideMobile">k</font>
+                        <font color="${textColor}" class="hideMobile ss_k">k</font>
                     </td>
                 </tr>
                 <tr id="sendTroops">
@@ -275,11 +290,11 @@ function createMainInterface(){
                     ${fmUnits.map(u=>`
                     <td align="center">
                         <input id="${u}send" value="0" type="number" class="scriptInput sendTroops">
-                        <font color="${textColor}" class="hideMobile">k</font>
+                        <font color="${textColor}" class="hideMobile ss_k">k</font>
                     </td>`).join("")}
                     <td align="center">
                         <input id="packets_send" value="0" type="number" class="scriptInput">
-                        <font color="${textColor}" class="hideMobile">k</font>
+                        <font color="${textColor}" class="hideMobile ss_k">k</font>
                     </td>
                 </tr>
                 <tr id="reserveTroops">
@@ -287,11 +302,11 @@ function createMainInterface(){
                     ${fmUnits.map(u=>`
                     <td align="center">
                         <input id="${u}Reserve" value="0" type="number" class="scriptInput reserveTroops">
-                        <font color="${textColor}" class="hideMobile">k</font>
+                        <font color="${textColor}" class="hideMobile ss_k">k</font>
                     </td>`).join("")}
                     <td align="center">
                         <input id="packets_reserve" value="0" type="text" class="scriptInput" disabled>
-                        <font color="${textColor}" class="hideMobile">k</font>
+                        <font color="${textColor}" class="hideMobile ss_k">k</font>
                     </td>
                 </tr>
                 <tr>
@@ -337,7 +352,7 @@ function createMainInterface(){
             </table>
         </div>
         <div class="scriptFooter">
-            <div style=" margin-top:5px;"><h5>made by Costache</h5></div>
+            <div style=" margin-top:5px;"><h5>made by Costache · maintained by Vanquished</h5></div>
         </div>
     </div>`
 
@@ -360,15 +375,20 @@ function createMainInterface(){
         }
     })
 
+    // saved as [checkboxes, inputs, scaleMode]. Troop fields are always saved in k,
+    // whatever the mode, so the v1.0 copy (same key, no 3rd slot) reads them right;
+    // a blob without the 3rd slot restores in k.
     const settingsKey = game_data.world+"support_sender_settings2"
     const savedSettings = localStorage.getItem(settingsKey)
     if(savedSettings != null){
-        const [list_checkbox, list_input] = JSON.parse(savedSettings)
+        const [list_checkbox, list_input, scaleMode] = JSON.parse(savedSettings)
+        ssScaleMode = (scaleMode == "units") ? "units" : "k"
         $('#table_upload input[type=checkbox]').each(function (index) {
             this.checked=list_checkbox[index]
         });
         $('#table_upload input').each(function (index) {
-            this.value=list_input[index]
+            let saved = list_input[index]
+            this.value = (ssScaleMode == "units" && ssIsTroopField(this)) ? ssRescale(saved, "units") : saved
         });
         // totals are stale from the last session — recalculated on demand
         $('.totalTroops').each(function () {
@@ -376,24 +396,47 @@ function createMainInterface(){
         });
         $("#packets_total").val(0)
     }
-    $("#table_upload input[type=checkbox], #table_upload input").on("click input change",()=>{
-        countTotalTroops()
+    $("#ss_scale").val(ssScaleMode)
+    $(".ss_k").text(ssScaleMode == "units" ? "" : "k")
+
+    const saveSettings = () => {
         let list_checkbox=[]
         let list_input=[]
         $('#table_upload input[type=checkbox]').each(function () {
             list_checkbox.push(this.checked)
         });
         $('#table_upload input').each(function () {
-            list_input.push(this.value)
+            list_input.push((ssScaleMode == "units" && ssIsTroopField(this)) ? ssRescale(this.value, "k") : this.value)
         });
 
-        let data=JSON.stringify([list_checkbox,list_input])
+        let data=JSON.stringify([list_checkbox,list_input,ssScaleMode])
         if(data!=localStorage.getItem(settingsKey)){
             localStorage.setItem(settingsKey,data)
         }
+    }
+    // saved first: a redraw that throws must not lose the edit. Quiet: before a
+    // target is chosen, typing doesn't raise the "no target" message each keystroke.
+    $("#table_upload input[type=checkbox], #table_upload input").on("click input change",()=>{
+        saveSettings()
+        countTotalTroops(true)
+    })
+    // the plan list's send-by for the current target counts the sigil: redraw it on edits
+    $("#flag_boost").on("input",()=>{ if(ssPlan) ssRenderPlanStatus(ssLastFill) })
+    // k ↔ units: the typed amounts keep their meaning (0.5 k ↔ 500), totals redrawn.
+    // A <select>, not an <input>: the saved inputs list is positional.
+    $("#ss_scale").on("change",function(){
+        let mode = (this.value == "units") ? "units" : "k"
+        if(mode == ssScaleMode) return
+        $('#table_upload input').each(function () {
+            if(ssIsTroopField(this)) this.value = ssRescale(this.value, mode)
+        });
+        ssScaleMode = mode
+        $(".ss_k").text(mode == "units" ? "" : "k")
+        saveSettings()
+        countTotalTroops(true)
     })
 
-    if(game_data.device !="desktop"){
+    if(ssIsMobile()){
         $(".hideMobile").hide()
         $("#table_upload").find("input[type=text]").css("width","100%")
     }
@@ -499,7 +542,7 @@ function changeTheme(){
         selectedTheme = $('#select_theme').find(":selected").text();
 
         for(let i=0;i<colours.length-1;i++){
-            if(colours[i].match(/#[0-9 A-F]{6}/) == null ){
+            if(!ssIsHexColour(colours[i])){
                 UI.ErrorMessage("wrong colour: "+colours[i])
                 throw new Error("wrong colour")
             }
@@ -530,6 +573,11 @@ function changeTheme(){
     }
 }
 
+// exactly #RRGGBB — what the theme editor saves and invertColor can read
+function ssIsHexColour(c){
+    return typeof c == "string" && /^#[0-9A-F]{6}$/i.test(c)
+}
+
 function initializationTheme(){
     if(localStorage.getItem(localStorageThemeName) == undefined){
         localStorage.setItem(localStorageThemeName, defaultTheme)
@@ -537,6 +585,26 @@ function initializationTheme(){
 
     let mapTheme = new Map(JSON.parse(localStorage.getItem(localStorageThemeName)))
     let colours = mapTheme.get(mapTheme.get("currentTheme"))
+    // a missing theme, or a bad colour the old save check let through ("#FFFFFFF"),
+    // made invertColor throw and the window never drew → a missing theme uses the
+    // default one; a bad colour is replaced by that theme's default for this run only.
+    // The editor shows what's drawn, so Save keeps the other colours and fixes the bad one.
+    let defaults = new Map(JSON.parse(defaultTheme))
+    let fallback = defaults.get(mapTheme.get("currentTheme")) || defaults.get("theme1")
+    if(!Array.isArray(colours)){
+        colours = fallback
+        UI.ErrorMessage("saved theme not found — default colours used", 3000)
+    }
+    else{
+        let names = ["textColor","backgroundInput","borderColor","backgroundContainer","backgroundHeader","backgroundMainTable","backgroundInnerTable"]
+        let bad = names.filter((n, i) => !ssIsHexColour(colours[i]))
+        let width = Number(colours[7]) // the slider's 25…100; anything else never reaches the page
+        let widthOk = width >= 25 && width <= 100
+        if(bad.length || !widthOk){
+            colours = fallback.map((c, i) => i < 7 ? (ssIsHexColour(colours[i]) ? colours[i] : c) : (widthOk ? width : c))
+            if(bad.length) UI.ErrorMessage(`invalid theme colour (${bad.join(", ")}) — default used for it (🎨 → Save to fix it)`, 3000)
+        }
+    }
 
     textColor=colours[0]
     backgroundInput=colours[1]
@@ -547,13 +615,164 @@ function initializationTheme(){
     backgroundInnerTable=colours[6]
     widthInterface=colours[7]
 
-    if(game_data.device != "desktop"){
+    if(ssIsMobile()){
         widthInterface = 98
     }
 }
 
+// ── troop amounts in the form: thousands ("k", the original behaviour) or plain
+// units, picked with the #ss_scale dropdown and saved with the settings ──
+var ssScaleMode = "k"
 
-function countTotalTroops(){
+function ssScale(){
+    return (ssScaleMode == "units") ? 1 : 1000
+}
+
+// typed form value → whole troops (empty / garbage = 0)
+function ssToTroops(str){
+    let n = Math.round(parseFloat(str) * ssScale())
+    return Number.isNaN(n) ? 0 : n
+}
+
+// troop count → form value; k keeps 3 decimals so a shown total is exact
+// (fillInputs checks the send against it)
+function ssFmt(n){
+    return (ssScaleMode == "units") ? String(Math.round(n)) : (n/1000).toFixed(3)
+}
+
+// one typed value re-expressed in the other mode (0.5 k ↔ 500), in whole troops;
+// empty/garbage kept
+function ssRescale(str, toMode){
+    let n = parseFloat(str)
+    if(Number.isNaN(n)) return str
+    return (toMode == "units") ? String(Math.round(n*1000)) : String(Math.round(n)/1000)
+}
+
+// the typed troop fields: send + reserve rows and the pop-to-send box
+function ssIsTroopField(el){
+    return el.id == "packets_send" || el.classList.contains("sendTroops") || el.classList.contains("reserveTroops")
+}
+
+// ── per-village land-window logic (pure; obj = one countTotalTroops() entry:
+// unit counts after reserve + "<unit>_speed" for each unit the village has that
+// lands inside the window) ──
+
+// What one village adds to the Calculate totals — its slowest unit still in the
+// window decides: rams/cats/swords bring everything, spears/archers everything but
+// swords, heavies only heavies+spies, spies only spies. null = nothing lands.
+function ssVillageTotals(obj){
+    let tier = (obj.ram_speed != undefined || obj.catapult_speed != undefined || obj.sword_speed != undefined) ? 3
+             : (obj.spear_speed != undefined || obj.archer_speed != undefined) ? 2
+             : (obj.heavy_speed != undefined) ? 1
+             : (obj.spy_speed != undefined) ? 0 : -1
+    if(tier < 0) return null
+    return {
+        spy: obj.spy,
+        heavy: tier >= 1 ? obj.heavy : 0,
+        spear: tier >= 2 ? obj.spear : 0,
+        archer: (tier >= 2 && obj.archer != undefined) ? obj.archer : 0,
+        sword: tier >= 3 ? obj.sword : 0
+    }
+}
+
+// unit speed orders; equal-speed ties keep ram before catapult and spear before archer
+var ssSlowestFirst = ["ram","catapult","sword","spear","archer","heavy","spy"]
+var ssFastestFirst = ["spy","heavy","spear","archer","sword","ram","catapult"]
+
+// Pace-setter of one village's packet (a packet moves at its slowest unit): the
+// slowest unit actually being SENT that lands inside the window; only if none of
+// those does, the fastest unit of any kind that lands there — the one case where an
+// extra unit has to ride along to delay the packet. So 1 ram/cat is the last resort,
+// never added while a sent unit already lands in the window by itself.
+// undefined = nothing of this village lands in the window.
+function ssPickPace(obj, sendTotalObj){
+    let lands = u => obj[u+"_speed"] != undefined
+    return ssSlowestFirst.find(u => lands(u) && sendTotalObj[u] > 0)      // slowest sent unit that lands
+        || ssFastestFirst.find(lands)                                     // else the fastest lander
+}
+
+// After the distribution: if the slowest unit this village actually got to send
+// doesn't land in the window on its own (its share can round to 0, or the whole
+// send arrives too early), add exactly 1 of the fastest unit that does land — the
+// packet then moves at that unit's speed. Nothing added when the village sends
+// nothing or when its packet already lands. Returns the unit added, else null.
+function ssForcePace(sent, obj){
+    let lands = u => obj[u+"_speed"] != undefined
+    let slowest = ssSlowestFirst.find(u => sent[u] > 0)
+    if(slowest == undefined || lands(slowest)) return null
+    let pace = ssFastestFirst.find(lands)
+    if(pace == undefined) return null
+    sent[pace] = 1
+    return pace
+}
+
+// Per-village send caps for fillInputs' distribution: units slower than the pace
+// stay home, units not being sent stay home. Rams/cats never count as sent here —
+// a pace-setting ram is added by ssForcePace once the shares are known.
+function ssVillageSend(obj, sendTotalObj){
+    let objTotal = {}
+    let speed = ssPickPace(obj, sendTotalObj)
+    if(speed != undefined){
+        let stayHome = {
+            ram: [], catapult: [], sword: [],
+            spear: ["sword"], archer: ["sword"],
+            heavy: ["sword","spear"], spy: ["sword","spear","heavy"]
+        }[speed]
+        let gate = u => (stayHome.includes(u) || !(sendTotalObj[u] > 0)) ? 0 : obj[u]
+
+        objTotal.speedTroop = speed
+        objTotal.ram = 0
+        objTotal.catapult = 0
+        objTotal.sword = gate("sword")
+        objTotal.spear = gate("spear")
+        objTotal.heavy = gate("heavy")
+        objTotal.spy = (speed == "heavy") ? obj.spy : gate("spy") // heavy-paced sends always take the spies along
+        if(obj.archer != undefined)
+            objTotal.archer = (speed == "heavy" || speed == "spy") ? 0 : gate("archer")
+    }
+    objTotal.axe = 0
+    objTotal.light = 0
+    if(obj.marcher != undefined)
+        objTotal.marcher = 0
+    return objTotal
+}
+
+// Exact split of `total` troops of one unit over the villages, caps[i] = the most
+// village i can send: even shares; a village that can't cover its share sends all
+// it can and the others share the rest; what an uneven split leaves over goes one
+// each to the villages with the most of that unit (ties: the one listed first).
+// The shares add up to the total (to all the caps, if the total is more than that):
+// 7 spies over 10 villages = 1 spy from 7 of them, never a random 0…10.
+function ssSplitExact(caps, total){
+    caps = caps.map(c => (c > 0 ? Math.floor(c) : 0))
+    let shares = caps.map(() => 0)
+    let order = caps.map((c, i) => i).sort((a, b) => caps[a] - caps[b]) // smallest first (stable)
+    let left = total > 0 ? total : 0
+    for(let k = 0; k < order.length; k++){
+        let i = order[k], m = order.length - k
+        if(caps[i] * m < left){ // can't cover an even share of what's left
+            shares[i] = caps[i]
+            left -= caps[i]
+            continue
+        }
+        // this village and every bigger one can: even split, the leftover to the biggest
+        let base = Math.floor(left / m)
+        order.slice(k).sort((a, b) => caps[b] - caps[a] || a - b)
+            .forEach((j, n) => { shares[j] = base + (n < left - base * m ? 1 : 0) })
+        break
+    }
+    return shares
+}
+
+// quiet = the redraw after each edit in the form: no "no target" message there,
+// only from the Calculate / Fill inputs buttons. null = no target village yet.
+function countTotalTroops(quiet){
+    let coordDestination = ssCurrentTargetCoord()
+    if(!coordDestination){
+        if(!quiet) UI.ErrorMessage("no target village found — choose the target first", 3000)
+        return null
+    }
+
     // no land window checked → accept everything (±1 year around now)
     let dateStart = new Date()
     let dateStop = new Date()
@@ -565,17 +784,14 @@ function countTotalTroops(){
     if(timeWindow){
         dateStart = new Date(document.getElementById("start_window").value)
         dateStop = new Date(document.getElementById("stop_window").value)
-        sigil = parseInt(document.getElementById("flag_boost").value)
+        sigil = ssSigilPct()
 
         if(dateStart == "Invalid Date")
             UI.ErrorMessage("start date has an invalid format",2000)
         if(dateStop == "Invalid Date")
             UI.ErrorMessage("stop date has an invalid format",2000)
-
-        sigil = Number.isNaN(sigil) ? 0 : sigil;
     }
 
-    let coordDestination = ssCurrentTargetCoord()
     let sc = getSpeedConstant()
     let msPerField = 1000 / (sc.worldSpeed * sc.unitSpeed)
     let speedTroop = {
@@ -596,7 +812,8 @@ function countTotalTroops(){
 
     let mapVillages = new Map()
     Array.from($("#village_troup_list tbody tr")).forEach(row => {
-        let coord = row.children[0].innerText.match(/\d+\|\d+/)[0]
+        let coord = ssCoordOf(row.children[0].innerText)
+        if(!coord) return
         let distance = calcDistance(coord, coordDestination)
         let objTroops = {
             distance: distance
@@ -604,9 +821,7 @@ function countTotalTroops(){
 
         units.forEach(troopName => {
             let totalTroops = parseInt($(row).find(`[data-unit='${troopName}']`).text())
-            let reserveTroops = parseFloat($(`#${troopName}Reserve`).val())
-
-            reserveTroops = (reserveTroops == undefined || Number.isNaN(reserveTroops)) ? 0 : reserveTroops*1000
+            let reserveTroops = ssToTroops($(`#${troopName}Reserve`).val())
             totalTroops = (totalTroops > reserveTroops) ? totalTroops - reserveTroops : 0
 
             let arriveMs = nowMs + speedTroop[troopName] * distance / (1 + sigil / 100.0)
@@ -624,9 +839,6 @@ function countTotalTroops(){
         mapVillages.set(coord, objTroops)
     })
 
-    // what a village contributes depends on its slowest unit still in the window:
-    // rams/cats/swords bring everything, spears/archers everything but swords,
-    // heavies only heavies+spies, spies only spies
     let objTroopsTotal = {
         spear: 0,
         sword: 0,
@@ -635,19 +847,8 @@ function countTotalTroops(){
         heavy: 0
     }
     mapVillages.forEach(obj => {
-        let tier = (obj.ram_speed != undefined || obj.catapult_speed != undefined || obj.sword_speed != undefined) ? 3
-                 : (obj.spear_speed != undefined || obj.archer_speed != undefined) ? 2
-                 : (obj.heavy_speed != undefined) ? 1
-                 : (obj.spy_speed != undefined) ? 0 : -1
-        if(tier < 0) return
-        objTroopsTotal.spy += obj.spy
-        if(tier >= 1) objTroopsTotal.heavy += obj.heavy
-        if(tier >= 2){
-            objTroopsTotal.spear += obj.spear
-            if(obj.archer != undefined)
-                objTroopsTotal.archer += obj.archer
-        }
-        if(tier >= 3) objTroopsTotal.sword += obj.sword
+        let add = ssVillageTotals(obj)
+        if(add) Object.keys(objTroopsTotal).forEach(u => objTroopsTotal[u] += add[u])
     })
 
     if(!game_data.units.includes("archer"))
@@ -656,7 +857,7 @@ function countTotalTroops(){
     let totalPop = 0;
     Object.keys(objTroopsTotal).forEach(key=>{
         if(units.includes(key)){
-            document.getElementById(key+"total").value=(objTroopsTotal[key]/1000).toFixed(2)
+            document.getElementById(key+"total").value=ssFmt(objTroopsTotal[key])
         }
         if(key=="spear" || key=="sword" || key=="archer"){
             totalPop+=objTroopsTotal[key]
@@ -665,17 +866,31 @@ function countTotalTroops(){
             totalPop+=objTroopsTotal[key]*heavyCav;
     })
 
-    document.getElementById("packets_total").value=(totalPop/1000).toFixed(2)
-    addEvents()
+    document.getElementById("packets_total").value=ssFmt(totalPop)
     return mapVillages;
+}
+
+// Select every village row through the game's own select-all box. Its change handler
+// sets every row's tick to the box's state, and a row unticked by hand leaves the box
+// ticked. So: box on and every row selected (Fill pressed again) → nothing to do; box
+// on but some rows unticked → off first, then on — the shares are split over every
+// village, so every village must be typed into. false = still no row selected.
+function ssSelectAllVillages(){
+    let box = document.getElementById("place_call_select_all")
+    let rows = $("#village_troup_list .troop-request-selector").length
+    let picked = () => $("#village_troup_list tr.selected").length
+    if(box && box.checked && picked() < rows) box.click()
+    if(box && !box.checked) box.click()
+    return picked() > 0
 }
 
 function fillInputs(){
     let mapVillages = countTotalTroops()
+    if(!mapVillages) return // no target village (countTotalTroops said so)
 
-    let troopsTotal = Array.from(document.getElementsByClassName("totalTroops")).map(e=>parseFloat(e.value) * 1000)
+    let troopsTotal = Array.from(document.getElementsByClassName("totalTroops")).map(e=>ssToTroops(e.value))
     let sendTotal = Array.from(document.getElementsByClassName("sendTroops")).map(e => ({
-        value: (Number.isNaN(parseFloat(e.value) * 1000) ? 0 : parseFloat(e.value) * 1000),
+        value: ssToTroops(e.value),
         troopName: e.id.replace("send", "")
     }))
     let sendTotalObj = {}
@@ -690,102 +905,46 @@ function fillInputs(){
         }
     }
 
-    // tick exactly the support units in the game's own filter row, select every
-    // village, zero the visible inputs, then type the computed counts below
-    let supportUnits = ["spear", "sword", "archer", "spy", "heavy", "ram", "catapult"]
-    let checkbox=document.getElementById("village_troup_list").children[0].children[0].getElementsByTagName("input");
-    for(let i=0;i<checkbox.length-1;i++){
-        checkbox[i].checked = supportUnits.includes(checkbox[i].id.split("_")[1]);
+    // select every village, zero every unit box (hidden ones too — an unticked column
+    // can still hold an earlier fill), then type the computed counts below. The game's
+    // unit-filter header is left as it is: ticking it from here never reached the game
+    // (no change event — its auto-fill keeps the player's saved filter), it only made
+    // the header show a filter that wasn't in effect.
+    if(!ssSelectAllVillages()){
+        UI.ErrorMessage("no village could be selected — tick the villages, then press Fill inputs again", 3000)
+        return
     }
-    document.getElementById("place_call_select_all").click()
-    $("#village_troup_list").find("input[type=number]:visible").val(0)
+    $("#village_troup_list").find('input[type=number]:visible, tbody input[class*="call-unit-box-"]').val(0)
 
-    // per village: the slowest unit still inside the land window sets the pace,
-    // anything slower stays home; 1 ram/cat rides along purely as the pace-setter
     let listTotal = []
     Array.from(mapVillages.keys()).forEach(key=>{
-        let obj = mapVillages.get(key)
-        let objTotal ={
-            coord: key
-        }
-        let speed = ["ram","catapult","sword","spear","archer","heavy","spy"].find(u => obj[u+"_speed"] != undefined)
-        if(speed != undefined){
-            let stayHome = {
-                ram: [], catapult: [], sword: [],
-                spear: ["sword"], archer: ["sword"],
-                heavy: ["sword","spear"], spy: ["sword","spear","heavy"]
-            }[speed]
-            let gate = u => (stayHome.includes(u) || !(sendTotalObj[u] > 0)) ? 0 : obj[u]
-
-            objTotal.speedTroop = speed
-            objTotal.ram = (speed == "ram") ? 1 : 0
-            objTotal.catapult = (speed == "catapult") ? 1 : 0
-            objTotal.sword = gate("sword")
-            objTotal.spear = gate("spear")
-            objTotal.heavy = gate("heavy")
-            objTotal.spy = (speed == "heavy") ? obj.spy : gate("spy") // heavy-paced sends always take the spies along
-            if(obj.archer != undefined)
-                objTotal.archer = (speed == "heavy" || speed == "spy") ? 0 : gate("archer")
-        }
-        objTotal.axe = 0
-        objTotal.light = 0
-        if(obj.marcher != undefined)
-            objTotal.marcher = 0
-
-        listTotal.push(objTotal)
+        listTotal.push(Object.assign({coord: key}, ssVillageSend(mapVillages.get(key), sendTotalObj)))
     })
 
     let listTotalRange = listTotal.filter(row => row.speedTroop != undefined)
 
-    let factorTroopSent = {}
-    sendTotal.forEach(elem => {
-        factorTroopSent[elem.troopName] = elem.value/listTotalRange.length
+    // each unit split exactly over the villages whose packet lands (ssSplitExact)
+    sendTotal.forEach(({troopName, value}) => {
+        let shares = ssSplitExact(listTotalRange.map(row => row[troopName]), value)
+        listTotalRange.forEach((row, i) => {
+            if(row[troopName] != undefined) row[troopName] = shares[i]
+        })
     })
+    let mapResult = new Map(listTotalRange.map(row => [row.coord, row]))
 
     let timeWindow = document.getElementById("checkbox_window").checked
-    let mapResult = new Map()
-    Object.keys(factorTroopSent).forEach(troopName=>{
-        let factorValue = factorTroopSent[troopName]
-
-        listTotalRange.sort((o1,o2)=>{
-            return o1[troopName] > o2[troopName] ? 1 : o1[troopName] < o2[troopName] ? -1 : 0
+    // shares known → per village, add 1 pace-setter only where the packet would
+    // otherwise arrive before the window (window off: everything lands, no-op)
+    let paced = new Map() // coord → the unit added
+    if(timeWindow)
+        listTotalRange.forEach(row => {
+            let unit = ssForcePace(row, mapVillages.get(row.coord))
+            if(unit) paced.set(row.coord, unit)
         })
 
-        for(let i=0;i<listTotalRange.length;i++){
-            let troopValue = listTotalRange[i][troopName]
-
-            if(troopValue < factorValue){
-                // village can't cover its share — spread the shortfall over the rest
-                let redistribute = factorValue - troopValue
-                factorValue += redistribute/(listTotalRange.length-i-1)
-                listTotalRange[i][troopName] = troopValue
-            }
-            else{
-                let module = factorValue % parseInt(factorValue)
-
-                if(listTotalRange[i][troopName] + 1 > factorValue){
-                    let randomValue = (Math.random() < module) ? 1 : 0
-                    listTotalRange[i][troopName] = parseInt(factorValue) + randomValue
-                }
-                else{
-                    listTotalRange[i][troopName] = factorValue
-                }
-            }
-
-            if(listTotalRange[i]["speedTroop"] == troopName && listTotalRange[i][troopName] == 0 && timeWindow == true){
-                listTotalRange[i][troopName] = 1
-            }
-            if(timeWindow == false){
-                listTotalRange[i]["ram"] = 0
-                listTotalRange[i]["catapult"] = 0
-            }
-
-            mapResult.set(listTotalRange[i].coord, listTotalRange[i])
-        }
-    })
-
+    let typed = {}, added = {}
     Array.from($(".overview_table .selected")).forEach(row=>{
-        let coord = row.children[0].innerText.match(/\d+\|\d+/).pop()
+        let coord = ssCoordOf(row.children[0].innerText)
         if(mapResult.has(coord)){
             let obj = mapResult.get(coord)
             let totalTroopCount = 0
@@ -794,46 +953,63 @@ function fillInputs(){
                     totalTroopCount += obj[troopName]
             })
 
-            if(totalTroopCount > 1){
+            if(totalTroopCount > 0){
                 Object.keys(obj).forEach(troopName=>{
-                    if(troopName != "speedTroop"){
+                    if(troopName != "speedTroop" && troopName != "coord"){
                         $(row).find(`.call-unit-box-${troopName}`).val(obj[troopName])
+                        typed[troopName] = (typed[troopName]||0) + obj[troopName]
                     }
                 })
+                if(paced.has(coord)) added[paced.get(coord)] = (added[paced.get(coord)]||0) + 1
             }
         }
     })
+
+    // say so when the typed total isn't the amount asked: short (a village that
+    // couldn't be selected) or the land window's pace-setters on top of it
+    let short = sendTotal.filter(e => e.value > 0 && (typed[e.troopName]||0) - (added[e.troopName]||0) < e.value)
+        .map(e => `${(typed[e.troopName]||0) - (added[e.troopName]||0)}/${e.value} ${e.troopName}`)
+    let pace = Object.keys(added).map(u => `+${added[u]} ${u}`).join(", ")
+    if(short.length)
+        UI.ErrorMessage(`only ${short.join(", ")} typed — not every village could be selected` + (pace ? ` (${pace} as pace-setters)` : ""), 5000)
+    else if(pace)
+        UI.SuccessMessage(`filled — ${pace} added as pace-setters, so every packet lands in the window`, 5000)
 }
 
 
+// Bound once, from main(): these inputs are never redrawn (binding them again on
+// every redraw stacked one more copy of both handlers per edit in the form).
 function addEvents(){
     $('.sendTroops').on('input',function(){
         let sendTotal=document.getElementsByClassName("sendTroops")
         let totalPop=0;
         for(let i=0;i<sendTotal.length;i++){
             let id=sendTotal[i].id
-            let value=(sendTotal[i].value=="")?0:sendTotal[i].value
+            let value=ssToTroops(sendTotal[i].value)
 
             if(id.includes("spear") || id.includes("sword") || id.includes("archer")){
-                totalPop+=parseFloat(value)*1000
+                totalPop+=value
             }
             if(id.includes("heavy")){
-                totalPop+=parseFloat(value)*1000*heavyCav
+                totalPop+=value*heavyCav
             }
         }
-        document.getElementById("packets_send").value=(totalPop/1000).toFixed(2)
+        document.getElementById("packets_send").value=ssFmt(totalPop)
     });
 
     $('#packets_send').on('input',function(){
         let needTroops=parseFloat(document.getElementById("packets_send").value)
         let totalPop =parseFloat(document.getElementById("packets_total").value)
+        if(!(totalPop > 0)) return // no totals yet (no target): leave the typed sends alone
         let sendTotal=document.getElementsByClassName("sendTroops")
         let totalTroops=document.getElementsByClassName("totalTroops")
 
         let ratio = needTroops/totalPop
         for(let i=0;i<totalTroops.length;i++){
             if(!sendTotal[i].id.includes("spy")){
-                sendTotal[i].value= parseInt(parseFloat(totalTroops[i].value)*ratio*100)/100.0
+                // whole troops, rounded down (the epsilon keeps a full-pop ratio from landing 1 short)
+                let troops = Math.floor(ssToTroops(totalTroops[i].value)*ratio + 1e-6)
+                sendTotal[i].value = troops / ssScale()
             }
             else{
                 sendTotal[i].value=0
@@ -899,14 +1075,30 @@ function ssPlanTargets(orders){
     return Array.from(seen.values())
 }
 
+// Orders merged per source village (and target), in plan order: the mass-support row
+// has one box per unit, so two orders from one village add up and travel as ONE
+// packet — at its slowest unit, by the earliest of their deadlines.
+function ssMergeOrders(orders){
+    const merged = new Map()
+    for(const o of orders){
+        const key = o.target + ";" + o.source
+        let m = merged.get(key)
+        if(!m) merged.set(key, m = {target:o.target, source:o.source, units:{}, arriveMs:null})
+        Object.keys(o.units||{}).forEach(u=>{ m.units[u] = (m.units[u]||0) + (o.units[u]||0) })
+        if(o.arriveMs != null && (m.arriveMs == null || o.arriveMs < m.arriveMs)) m.arriveMs = o.arriveMs
+    }
+    return Array.from(merged.values())
+}
+
 // orders (ONE target) × page rows [{coord, avail:{unit:n}}] → what to type where.
-// Clamps to the row's available count (NaN availability → trust the plan and let the
-// game validate). Sources not on the page land in `missing`.
+// Orders from the same source are added up first (ssMergeOrders). Clamps to the row's
+// available count (NaN availability → trust the plan and let the game validate).
+// Sources not on the page land in `missing`.
 function ssComputeFill(orders, rows){
     const byCoord = {}
     rows.forEach(r=>{ byCoord[r.coord] = r })
     const fills = [], missing = [], clamped = []
-    orders.forEach(o=>{
+    ssMergeOrders(orders).forEach(o=>{
         const row = byCoord[o.source]
         if(!row){ missing.push(o.source); return }
         const units = {}
@@ -925,25 +1117,27 @@ function ssComputeFill(orders, rows){
 }
 
 // Slowest unit's ms-per-field among the units actually in the order (same base
-// seconds the game uses; ws/us from getSpeedConstant()). null if the order is empty.
-function ssSlowestMsPerField(units, ws, us){
+// seconds the game uses; ws/us from getSpeedConstant(); a sigil % speeds it up the
+// way Calculate does). null if the order is empty.
+function ssSlowestMsPerField(units, ws, us, sigil){
     const base = {spy:540, light:600, marcher:600, knight:600, heavy:660, spear:1080, axe:1080, archer:1080, sword:1320, ram:1800, catapult:1800, snob:2100}
     let slowest = null
     Object.keys(units||{}).forEach(u=>{
         if((units[u]||0) > 0 && base[u] != null){
-            const ms = base[u]*1000/(ws*us)
+            const ms = base[u]*1000/(ws*us)/(1 + (sigil||0)/100)
             if(slowest === null || ms > slowest) slowest = ms
         }
     })
     return slowest
 }
 
-// Earliest "send by" over a target's orders: min(arriveMs − travel). null without deadlines.
-function ssTargetSendByMs(orders, ws, us){
+// Earliest "send by" over a target's orders: min(arriveMs − travel), one packet per
+// source (ssMergeOrders). null without deadlines.
+function ssTargetSendByMs(orders, ws, us, sigil){
     let sendBy = null
-    for(const o of orders){
+    for(const o of ssMergeOrders(orders)){
         if(o.arriveMs == null) continue
-        const per = ssSlowestMsPerField(o.units, ws, us)
+        const per = ssSlowestMsPerField(o.units, ws, us, sigil)
         if(per === null) continue
         const depart = o.arriveMs - per*calcDistance(o.source, o.target)
         if(sendBy === null || depart < sendBy) sendBy = depart
@@ -951,17 +1145,68 @@ function ssTargetSendByMs(orders, ws, us){
     return sendBy
 }
 
+// Sources whose packet (ssMergeOrders) can no longer make its deadline when it
+// leaves at nowMs.
+function ssLateSources(orders, nowMs, ws, us, sigil){
+    return ssMergeOrders(orders).filter(o=>{
+        if(o.arriveMs == null) return false
+        const per = ssSlowestMsPerField(o.units, ws, us, sigil)
+        return per !== null && nowMs + per*calcDistance(o.source, o.target) > o.arriveMs
+    }).map(o=>o.source)
+}
+
 function ssEsc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }
 
+// The server's time zone where it's known: .es plans are server wall time in Europe/Madrid
+// (the zone the tribe-calculator converts them from). null = another market.
+function ssServerZone(){
+    const market = String(game_data.market || String(game_data.world || "").replace(/\d.*$/, ""))
+    return market == "es" ? "Europe/Madrid" : null
+}
+
+// The server's UTC offset (ms) as the game's own clock adds it (window.server_utc_diff, in
+// seconds). Without it: the header clock's time of day against the game's epoch clock, to
+// the nearest 15 min — its date is left out, it goes stale when the tab misses midnight.
+// null = unknown.
+function ssServerOffsetMs(){
+    if(typeof window != "undefined" && typeof window.server_utc_diff == "number" && isFinite(window.server_utc_diff))
+        return window.server_utc_diff*1000
+    try{
+        const t = document.getElementById("serverTime").innerText.trim().split(":")
+        const day = 86400000, q = 15*60*1000
+        let off = ((((+t[0]*60 + +t[1])*60 + +t[2])*1000 - ssEpochNowMs()) % day + day) % day // 0…24 h
+        if(off > 14*3600000) off -= day // → -10 h … +14 h
+        off = Math.round(off/q)*q
+        return Number.isNaN(off) ? null : off
+    }catch(e){ return null }
+}
+
+// A plan time in SERVER time, as the calculator's messages and the game show it: in the
+// server's own time zone where it's known (right across daylight-saving changes, in any
+// browser). Elsewhere: the browser's clock when it runs on the server's offset, else the
+// time shifted by the server's offset.
 function ssFmtDT(ms){
-    const d = new Date(ms)
     const p = n => (n<10?'0':'')+n
-    return `${p(d.getDate())}/${p(d.getMonth()+1)} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+    const zone = ssServerZone()
+    if(zone) try{
+        const o = {}
+        new Intl.DateTimeFormat("en-GB", {timeZone:zone, day:"2-digit", month:"2-digit", hour:"2-digit",
+            minute:"2-digit", second:"2-digit", hourCycle:"h23"}).formatToParts(new Date(ms)).forEach(x=>{ o[x.type] = x.value })
+        return `${o.day}/${o.month} ${o.hour}:${o.minute}:${o.second}`
+    }catch(e){ /* no time-zone data: by the offset below */ }
+    const off = ssServerOffsetMs()
+    if(off === null || off === -new Date().getTimezoneOffset()*60000){
+        const d = new Date(ms)
+        return `${p(d.getDate())}/${p(d.getMonth()+1)} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+    }
+    const d = new Date(ms + off)
+    return `${p(d.getUTCDate())}/${p(d.getUTCMonth()+1)} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`
 }
 
 // ── DOM side ──
 
 var ssPlan = null // {raw, parsed, done:{coord:true}}
+var ssLastFill = null // the last Fill current target result: its banner survives re-renders
 
 function ssPlanKey(){ return game_data.world + "support_sender_plan_v1" }
 
@@ -971,11 +1216,37 @@ function ssServerNowMs(){
     return new Date(serverDate[1]+"/"+serverDate[0]+"/"+serverDate[2]+" "+serverTime).getTime()
 }
 
+// sigil % typed in the form (empty/garbage = 0): travel time ÷ (1 + sigil/100)
+function ssSigilPct(){
+    let sigil = parseInt(document.getElementById("flag_boost").value)
+    return Number.isNaN(sigil) ? 0 : sigil
+}
+
+// "now" as a real epoch, for the plan's deadlines (the calculator exports epochs): the
+// game's own clock. ssServerNowMs reads the server's wall clock in the browser's time
+// zone — right for the land window, whose inputs are read the same way, but hours off
+// against an epoch in a browser outside the server's time zone.
+function ssEpochNowMs(){
+    return (typeof Timing != "undefined" && typeof Timing.getCurrentServerTime == "function")
+        ? Timing.getCurrentServerTime() : ssServerNowMs()
+}
+
+// phone layout: the app (device "android"/"ios") or the mobile-web site, which says
+// device "desktop" too but has its own header
+function ssIsMobile(){
+    return game_data.device != "desktop" || !!document.getElementById("mobileHeader")
+}
+
 function ssCurrentTargetCoord(){
     try{
-        if(game_data.device == "desktop"){
-            const m = $(".village-name").text().match(/\d+\|\d+/)
-            return m ? m[0] : null
+        // on a phone the target sits in the x/y inputs instead of a .village-name
+        if(!ssIsMobile()){
+            // the first .village-name holding a coordinate; ssCoordOf reads past one in the name
+            for(const el of Array.from($(".village-name"))){
+                const c = ssCoordOf($(el).text())
+                if(c) return c
+            }
+            return null
         }
         const x = $("#inputx").val(), y = $("#inputy").val()
         return (x && y) ? x+"|"+y : null
@@ -1007,83 +1278,120 @@ function ssLoadPlanClick(){
         return
     }
     ssPlan = {raw:text, parsed, done:{}}
+    ssLastFill = null
     ssSavePlan()
     document.getElementById("ss_plan_text").value = ""
     ssRenderPlanStatus()
-    ssResolveTargetIds(true) // fresh plan → re-resolve every target's village ID
+    ssResolveTargetIds() // the new targets from the shared cache (a download only once the hour has passed)
     UI.SuccessMessage(`plan loaded: ${parsed.orders.length} orders`, 2000)
 }
 
 function ssClearPlanClick(){
     if(ssPlan && !confirm("clear the stored support plan?")) return
     ssPlan = null
+    ssLastFill = null
     ssSavePlan()
     ssRenderPlanStatus()
 }
 
 function ssToggleDone(coord){
     if(!ssPlan) return
-    ssPlan.done[coord] = !ssPlan.done[coord]
+    // ticked on top of the STORED copy: another tab may have ticked, loaded or cleared
+    // the plan meanwhile — a different (or no) stored plan means this tab is out of date
+    let stored = null
+    try{ stored = JSON.parse(localStorage.getItem(ssPlanKey())) }catch(e){ /* unreadable */ }
+    if(!stored || stored.raw !== ssPlan.raw){
+        UI.ErrorMessage("the plan was changed in another tab — run the script again", 3000)
+        return
+    }
+    const want = !ssPlan.done[coord] // what THIS tab shows decides the click
+    ssPlan.done = (stored.done && typeof stored.done == "object") ? stored.done : {}
+    ssPlan.done[coord] = want
     ssSavePlan()
-    ssRenderPlanStatus()
+    ssRenderPlanStatus(ssLastFill)
 }
 
 // ── coord → village ID (the mass-call URL needs &target=<villageId>) ──
-// Resolved from the game's OWN /map/village.txt (same origin), one fetch per plan,
-// cached per world. Lines are "id,name(urlencoded),x,y,player,points,rank" — the
-// urlencoded name can never contain a raw comma, so a plain split is safe.
+// From the game's OWN /map/village.txt (same origin), through ONE shared cache per
+// world: the whole file as {coord: id}, used by every plan, tab and run. The file is
+// downloaded only when a plan target isn't in the cache, and never within an hour of
+// the last download: the time of each request is stored (before it goes out) and read
+// back from storage at every check, so loading a new plan, another tab, a double click
+// or a failed answer can't bring the next download forward. A target that isn't in the
+// cache (no village there yet) waits for that hour.
+// Lines are "id,name(urlencoded),x,y,player,points,rank" — the urlencoded name can
+// never contain a raw comma, so a plain split is safe.
 
-function ssParseVillageTxt(text, wantedCoords){
-    const wanted = new Set(wantedCoords)
+var SS_VILLAGE_TXT_INTERVAL_MS = 60 * 60 * 1000 // at least one hour between downloads
+
+// every village row of the file → {coord: id}; an error page has none ({})
+function ssParseVillageTxt(text){
     const map = {}
-    let found = 0
     for(const line of String(text||'').split('\n')){
-        if(found >= wanted.size) break
         const p = line.split(',')
-        if(p.length < 4) continue
-        const coord = p[2] + "|" + p[3]
-        if(wanted.has(coord) && map[coord] == null){
-            const id = parseInt(p[0], 10)
-            if(!Number.isNaN(id)){ map[coord] = id; found++ }
-        }
+        if(p.length >= 4 && /^\d+$/.test(p[0]) && /^\d+$/.test(p[2]) && /^\d+$/.test(p[3]))
+            map[p[2] + "|" + p[3]] = parseInt(p[0], 10)
     }
     return map
 }
 
-var ssVillageIds = null // {coord: id}, lazy per-world cache
+var ssVillageIds = null // {coord: id}: this run's copy of the shared cache
 
-function ssVillageIdsKey(){ return game_data.world + "support_sender_village_ids_v1" }
+function ssVillageIdsKey(){ return game_data.world + "support_sender_villages_v1" }
+function ssVillageTxtAtKey(){ return game_data.world + "support_sender_villages_at_v1" }
 
+// (re)read the shared cache: another tab may have downloaded the list since this run
+// started; with nothing stored, this run's copy (if any) is kept
 function ssLoadVillageIds(){
-    if(ssVillageIds) return
-    try{ ssVillageIds = JSON.parse(localStorage.getItem(ssVillageIdsKey())) }
-    catch(e){ ssVillageIds = null }
-    if(!ssVillageIds || typeof ssVillageIds !== 'object') ssVillageIds = {}
+    let stored = null
+    try{ stored = JSON.parse(localStorage.getItem(ssVillageIdsKey())) }catch(e){ /* unreadable */ }
+    if(stored && typeof stored == "object") ssVillageIds = stored
+    else if(!ssVillageIds) ssVillageIds = {}
 }
 
-// Fetch IDs for plan targets we don't know yet; re-renders the status when they land.
-// force=true re-resolves ALL plan targets (fresh plan load — a rebuilt village on the
-// same coord gets a new ID, so don't trust old cache entries for a new plan).
-function ssResolveTargetIds(force){
+// has an hour passed since the last download (by any tab or run)?
+function ssVillageTxtDue(nowMs){
+    const at = Number(localStorage.getItem(ssVillageTxtAtKey()))
+    return !(at > 0) || nowMs - at >= SS_VILLAGE_TXT_INTERVAL_MS
+}
+
+// Download the list only if a plan target isn't in the cache and the hour has passed;
+// re-renders the status when it lands.
+function ssResolveTargetIds(){
     if(!ssPlan) return
     ssLoadVillageIds()
-    const coords = ssPlanTargets(ssPlan.parsed.orders).map(t=>t.coord)
-    const missing = force ? coords : coords.filter(c=>ssVillageIds[c] == null)
+    const missing = ssPlanTargets(ssPlan.parsed.orders).filter(t=>ssVillageIds[t.coord] == null)
     if(!missing.length) return
+    const now = Date.now()
+    if(!ssVillageTxtDue(now)) return
+    // the request's time first: if it can't be stored, the request isn't made
+    try{ localStorage.setItem(ssVillageTxtAtKey(), String(now)) }catch(e){ return }
     $.get("/map/village.txt", text=>{
-        const map = ssParseVillageTxt(text, missing)
-        if(Object.keys(map).length){
-            Object.keys(map).forEach(c=>{ ssVillageIds[c] = map[c] })
-            localStorage.setItem(ssVillageIdsKey(), JSON.stringify(ssVillageIds))
-            ssRenderPlanStatus()
+        const map = ssParseVillageTxt(text)
+        if(!Object.keys(map).length) return // not the list (an error page): the cache stays as it was
+        ssVillageIds = map
+        try{ localStorage.setItem(ssVillageIdsKey(), JSON.stringify(map)) }
+        catch(e){ // storage full: this run keeps the list, an outdated stored copy goes
+            try{ localStorage.removeItem(ssVillageIdsKey()) }catch(e2){ /* nothing stored */ }
         }
+        ssRenderPlanStatus(ssLastFill)
     })
 }
 
+// The game's link base, keeping the sitter's t=: in sitter mode every game URL carries
+// it, so a link built here takes it from this page's URL when the base doesn't have it
+// (also used by the wrong-screen redirect at the top)
+function ssLinkBase(){
+    const base = game_data.link_base_pure
+    const sitting = Number(game_data.player && game_data.player.sitter) > 0
+    const t = window.location.href.match(/[?&]t=(\d+)/)
+    return (sitting && t && !/[?&]t=\d/.test(base)) ? base.replace("?", "?t=" + t[1] + "&") : base
+}
+
 function ssMassCallUrl(coord){
-    ssLoadVillageIds()
+    if(!ssVillageIds) ssLoadVillageIds()
     const id = ssVillageIds[coord]
-    return game_data.link_base_pure + "place&mode=call" + (id != null ? "&target=" + id : "")
+    return ssLinkBase() + "place&mode=call" + (id != null ? "&target=" + id : "")
 }
 
 // fillResult (optional): summary of the last ssFillCurrentTarget run for the banner line
@@ -1096,8 +1404,9 @@ function ssRenderPlanStatus(fillResult){
     const current = ssCurrentTargetCoord()
     const targets = ssPlanTargets(p.orders)
     const doneCount = targets.filter(t=>ssPlan.done[t.coord]).length
-    let sc = null, nowMs = null
-    try{ sc = getSpeedConstant(); nowMs = ssServerNowMs() }catch(e){ /* speed/time unavailable — omit send-by */ }
+    let sc = null, nowMs = null, sigil = 0
+    try{ sc = getSpeedConstant(); nowMs = ssEpochNowMs() }catch(e){ /* speed/time unavailable — omit send-by */ }
+    try{ sigil = ssSigilPct() }catch(e){ /* no form — no sigil */ }
 
     let html = `<div style="margin-bottom:6px;"><b>${ssEsc(p.player)}</b> @ ${ssEsc(p.world)} — ${p.orders.length} orders / ${targets.length} targets (${doneCount} done)</div>`
     if(p.world && game_data.world && p.world !== game_data.world)
@@ -1110,6 +1419,9 @@ function ssRenderPlanStatus(fillResult){
         if(fillResult.missing.length) html += ` — <span style="color:#ffb347;">not in list: ${fillResult.missing.map(ssEsc).join(", ")}</span>`
         if(fillResult.clamped.length) html += ` — <span style="color:#ffb347;">short: ${fillResult.clamped.map(c=>`${ssEsc(c.coord)} ${ssEsc(c.unit)} ${c.got}/${c.want}`).join(", ")}</span>`
         if(fillResult.late.length) html += ` — <span style="color:#ff6b6b;">⚠ TOO LATE for: ${fillResult.late.map(ssEsc).join(", ")}</span>`
+        // named whenever it moved a deadline check: a sigil left in the form from
+        // another target could otherwise hide a TOO LATE without a trace
+        if(fillResult.sigil) html += ` — <span style="color:#ffb347;">deadlines checked with a ${fillResult.sigil}% sigil</span>`
         html += `</div>`
     }
 
@@ -1117,11 +1429,14 @@ function ssRenderPlanStatus(fillResult){
         const isCur = t.coord === current
         const done = !!ssPlan.done[t.coord]
         const tOrders = p.orders.filter(o=>o.target === t.coord)
-        const sendBy = sc && nowMs !== null ? ssTargetSendByMs(tOrders, sc.worldSpeed, sc.unitSpeed) : null
+        // a sigil speeds up support to the village it's on, so only the current
+        // target's send-by counts it; the others stay sigil-free (they err early)
+        const tSigil = isCur ? sigil : 0
+        const sendBy = sc && nowMs !== null ? ssTargetSendByMs(tOrders, sc.worldSpeed, sc.unitSpeed, tSigil) : null
         let line = `<a href="#" onclick="ssToggleDone('${t.coord}');return false;" title="toggle done" style="text-decoration:none;">${done ? "✅" : "⬜"}</a> `
         line += `<a href="${ssMassCallUrl(t.coord)}" style="${done ? "opacity:0.5;" : ""}">${t.coord}</a> — ${t.orders} order${t.orders===1?"":"s"}`
         if(t.arriveMs != null) line += ` — arrive ${ssFmtDT(t.arriveMs)}`
-        if(sendBy != null) line += ` — <span style="color:${nowMs > sendBy ? "#ff6b6b" : "#ffb347"};">send by ${ssFmtDT(sendBy)}</span>`
+        if(sendBy != null) line += ` — <span style="color:${nowMs > sendBy ? "#ff6b6b" : "#ffb347"};">send by ${ssFmtDT(sendBy)}${tSigil ? ` (sigil ${tSigil}%)` : ""}</span>`
         if(isCur) line += ` <b style="color:#7CFC00;">◀ current</b>`
         return `<div style="margin:2px 0;${done ? "opacity:0.7;" : ""}">${line}</div>`
     }).join("")
@@ -1138,55 +1453,79 @@ function ssFillCurrentTarget(){
 
     // availability snapshot BEFORE touching checkboxes (unit cells per own-village row)
     const rows = Array.from($("#village_troup_list tbody tr")).map(row=>{
-        const m = row.children[0].innerText.match(/\d+\|\d+/)
-        if(!m) return null
+        const coord = ssCoordOf(row.children[0].innerText)
+        if(!coord) return null
         const avail = {}
         ssPlan.parsed.unitCols.forEach(u=>{
             avail[u] = parseInt($(row).find(`[data-unit='${u}']`).text())
         })
-        return {coord:m[0], avail}
+        return {coord, avail}
     }).filter(Boolean)
 
     const res = ssComputeFill(orders, rows)
 
-    // enable exactly the plan's unit columns, select every village row, zero the inputs
-    // (same mechanics as fillInputs above), then type the planned counts per source row
-    let checkbox = document.getElementById("village_troup_list").children[0].children[0].getElementsByTagName("input")
-    for(let i=0;i<checkbox.length-1;i++){
-        let id = checkbox[i].id.split("_")[1]
-        checkbox[i].checked = ssPlan.parsed.unitCols.includes(id)
+    // select every village row, zero the inputs (same mechanics as fillInputs above, the
+    // unit-filter header left alone), then type the planned counts per source row
+    if(!ssSelectAllVillages()){
+        UI.ErrorMessage("no village could be selected — tick the villages, then press Fill current target again", 3000)
+        return
     }
-    document.getElementById("place_call_select_all").click()
-    $("#village_troup_list").find("input[type=number]:visible").val(0)
+    // hidden unit boxes too: the unticked ram column can still hold a Fill-inputs pace-setter
+    $("#village_troup_list").find('input[type=number]:visible, tbody input[class*="call-unit-box-"]').val(0)
 
     const fillByCoord = {}
     res.fills.forEach(f=>{ fillByCoord[f.coord] = f.units })
-    let applied = 0
+    const written = new Set()
     Array.from($(".overview_table .selected")).forEach(row=>{
-        const m = row.children[0].innerText.match(/\d+\|\d+/)
-        const coord = m ? m.pop() : null
+        const coord = ssCoordOf(row.children[0].innerText)
         if(coord && fillByCoord[coord]){
             Object.keys(fillByCoord[coord]).forEach(u=>{
                 $(row).find(`.call-unit-box-${u}`).val(fillByCoord[coord][u])
             })
-            applied++
+            written.add(coord)
         }
     })
+    // each order as actually typed: only its units that got a count > 0 in its row (two
+    // orders from one source share the row); null = nothing of it typed. A source that
+    // isn't on the page keeps the plan's units, so its TOO LATE still says something.
+    const onPage = new Set(rows.map(r=>r.coord))
+    const asTyped = o=>{
+        if(!onPage.has(o.source)) return o
+        const t = written.has(o.source) ? fillByCoord[o.source] : {}
+        const units = {}
+        Object.keys(o.units).forEach(u=>{ units[u] = (o.units[u] > 0 && t[u] > 0) ? o.units[u] : 0 })
+        return Object.keys(units).some(u=>units[u] > 0) ? Object.assign({}, o, {units}) : null
+    }
+    // filled = at least one of the order's own units typed
+    const applied = orders.filter(o=>onPage.has(o.source) && asTyped(o) != null).length
 
-    // deadline check: an order whose slowest unit can no longer arrive in time
-    const late = []
+    // deadline check on what was typed (a unit short to 0 doesn't slow the packet; an
+    // order with nothing typed brings no deadline), with the form's sigil as in Calculate
+    let late = [], sigil = 0
     try{
-        const sc = getSpeedConstant(), nowMs = ssServerNowMs()
-        orders.forEach(o=>{
-            if(o.arriveMs == null) return
-            const per = ssSlowestMsPerField(o.units, sc.worldSpeed, sc.unitSpeed)
-            if(per !== null && nowMs + per*calcDistance(o.source, o.target) > o.arriveMs) late.push(o.source)
-        })
+        const sc = getSpeedConstant(), nowMs = ssEpochNowMs()
+        sigil = ssSigilPct()
+        late = ssLateSources(orders.map(asTyped).filter(Boolean), nowMs, sc.worldSpeed, sc.unitSpeed, sigil)
     }catch(e){ /* no speed/server time — skip the check */ }
+    if(!orders.some(o=>o.arriveMs != null)) sigil = 0 // no deadline it could move
 
-    ssRenderPlanStatus({target, orders:orders.length, applied, missing:res.missing, clamped:res.clamped, late})
+    ssLastFill = {target, orders:orders.length, applied, missing:res.missing, clamped:res.clamped, late, sigil}
+    ssRenderPlanStatus(ssLastFill)
     if(applied > 0) UI.SuccessMessage(`filled ${applied}/${orders.length} orders — review and press the game's send button`, 3000)
-    else UI.ErrorMessage("nothing filled — none of the planned source villages are in the list", 3000)
+    else UI.ErrorMessage(orders.some(o=>onPage.has(o.source))
+        ? "nothing filled — the planned villages don't have those troops (see short:)"
+        : "nothing filled — none of the planned source villages are in the list", 3000)
+}
+
+// A village's coordinate in a label like "023|071| Narnia OG (493|446) K44": the
+// LAST "(x|y)", since a name can carry coordinates of its own. A label without
+// brackets falls back to its first x|y (the old reading). null = none at all.
+function ssCoordOf(text){
+    const s = String(text == null ? "" : text)
+    const inBrackets = s.match(/\(\d{1,3}\|\d{1,3}\)/g)
+    if(inBrackets) return inBrackets[inBrackets.length-1].slice(1, -1)
+    const bare = s.match(/\d+\|\d+/)
+    return bare ? bare[0] : null
 }
 
 function calcDistance(coord1,coord2){
